@@ -92,6 +92,12 @@ jobs:
           set -euo pipefail
           cd aibox-project
 
+          cat <<'EOF' > gradle.properties
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          EOF
+
           cat <<'EOF' > settings.gradle.kts
           pluginManagement {
               repositories {
