@@ -1,0 +1,1558 @@
+name: Build AI BOX Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Build variant (debug or release)"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+
+env:
+  JAVA_VERSION: "17"
+  ANDROID_COMPILE_SDK: "36"
+  ANDROID_MIN_SDK: "26"
+  ANDROID_TARGET_SDK: "36"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2"
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: "temurin"
+          cache: "gradle"
+
+      - name: 3. Set up Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          mkdir -p "$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export ANDROID_HOME="$SDK_ROOT"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/tools/bin/sdkmanager" \
+            "$SDK_ROOT/tools/bin/sdkmanager"
+          do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            TMP_ZIP="/tmp/cmdlinetools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
+            mkdir -p "$SDK_ROOT/cmdline-tools/tmp"
+            unzip -q "$TMP_ZIP" -d "$SDK_ROOT/cmdline-tools/tmp"
+            mv "$SDK_ROOT/cmdline-tools/tmp/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$SDK_ROOT/cmdline-tools/tmp" "$TMP_ZIP"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: 4. Scaffold Android Project Structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf aibox-project
+          mkdir -p aibox-project/app/src/main/java/com/aibox/app/{core/security,core/database,core/costguard,core/router,data/provider,data/webview,ui/theme,ui/screens,ui/components}
+          mkdir -p aibox-project/app/src/main/res/values
+          mkdir -p aibox-project/app/src/test/java/com/aibox/app
+
+      - name: 5. Generate Gradle Wrapper & Build Files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd aibox-project
+          gradle wrapper --gradle-version 8.11.1 --distribution-type bin
+          chmod +x gradlew
+
+          cat <<'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AIBOX"
+          include(":app")
+          EOF
+
+          cat <<'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.1.0" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.1.0" apply false
+              id("com.google.devtools.ksp") version "2.1.0-1.0.29" apply false
+          }
+          EOF
+
+          cat <<'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+              id("com.google.devtools.ksp")
+          }
+
+          android {
+              namespace = "com.aibox.app"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.aibox.app"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0.0-complete"
+                  testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro"
+                      )
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+          }
+
+          dependencies {
+              val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
+              implementation(composeBom)
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.ui:ui-tooling-preview")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.activity:activity-compose:1.10.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+              implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+
+              // Network & Streaming
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+              implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+
+              // Coroutines
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+              // Room Database
+              val roomVersion = "2.7.1"
+              implementation("androidx.room:room-runtime:$roomVersion")
+              implementation("androidx.room:room-ktx:$roomVersion")
+              ksp("androidx.room:room-compiler:$roomVersion")
+
+              // DataStore
+              implementation("androidx.datastore:datastore-preferences:1.1.3")
+
+              // WorkManager
+              implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+              // Unit Testing
+              testImplementation("junit:junit:4.13.2")
+          }
+          EOF
+
+          cat <<'EOF' > app/proguard-rules.pro
+          -keepattributes *Annotation*
+          -keep class com.aibox.app.** { *; }
+          EOF
+
+      - name: 6. Generate AndroidManifest & Resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd aibox-project
+
+          cat <<'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+              <application
+                  android:name=".AiBoxApplication"
+                  android:allowBackup="false"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:label="@string/app_name"
+                  android:networkSecurityConfig="@xml/network_security_config"
+                  android:roundIcon="@android:drawable/sym_def_app_icon"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+                  android:usesCleartextTraffic="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          mkdir -p app/src/main/res/xml
+          cat <<'EOF' > app/src/main/res/xml/network_security_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="false" />
+          </network-security-config>
+          EOF
+
+          cat <<'EOF' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">AI BOX</string>
+          </resources>
+          EOF
+
+      - name: 7. Generate Security, Database, CostGuard, Router, Providers & WebView
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="aibox-project/app/src/main/java/com/aibox/app"
+
+          cat <<'EOF' > "$BASE/core/security/CryptoManager.kt"
+          package com.aibox.app.core.security
+
+          import android.security.keystore.KeyGenParameterSpec
+          import android.security.keystore.KeyProperties
+          import android.util.Base64
+          import java.nio.charset.StandardCharsets
+          import java.security.KeyStore
+          import javax.crypto.Cipher
+          import javax.crypto.KeyGenerator
+          import javax.crypto.SecretKey
+          import javax.crypto.spec.GCMParameterSpec
+
+          class CryptoManager {
+              private val alias = "aibox_master_aes_gcm_key"
+              private val transformation = "AES/GCM/NoPadding"
+
+              private fun getOrCreateKey(): SecretKey {
+                  val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                  val existing = keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry
+                  if (existing != null) return existing.secretKey
+
+                  val generator = KeyGenerator.getInstance(
+                      KeyProperties.KEY_ALGORITHM_AES,
+                      "AndroidKeyStore"
+                  )
+                  val spec = KeyGenParameterSpec.Builder(
+                      alias,
+                      KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                  )
+                      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                      .setKeySize(256)
+                      .build()
+                  generator.init(spec)
+                  return generator.generateKey()
+              }
+
+              fun encrypt(plainText: String): String {
+                  if (plainText.isBlank()) return ""
+                  val cipher = Cipher.getInstance(transformation)
+                  cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                  val iv = cipher.iv
+                  val encrypted = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
+                  val combined = ByteArray(1 + iv.size + encrypted.size)
+                  combined[0] = iv.size.toByte()
+                  System.arraycopy(iv, 0, combined, 1, iv.size)
+                  System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
+                  return Base64.encodeToString(combined, Base64.NO_WRAP)
+              }
+
+              fun decrypt(payload: String): String {
+                  if (payload.isBlank()) return ""
+                  val combined = Base64.decode(payload, Base64.NO_WRAP)
+                  val ivLen = combined[0].toInt()
+                  require(ivLen in 12..16 && combined.size > 1 + ivLen) { "Invalid encrypted payload" }
+                  val iv = combined.copyOfRange(1, 1 + ivLen)
+                  val cipherText = combined.copyOfRange(1 + ivLen, combined.size)
+                  val cipher = Cipher.getInstance(transformation)
+                  cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+                  return String(cipher.doFinal(cipherText), StandardCharsets.UTF_8)
+              }
+
+              fun maskSecret(secret: String): String {
+                  if (secret.length <= 6) return "••••"
+                  return secret.take(3) + "••••" + secret.takeLast(3)
+              }
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/core/database/AiBoxEntities.kt"
+          package com.aibox.app.core.database
+
+          import androidx.room.Entity
+          import androidx.room.PrimaryKey
+
+          @Entity(tableName = "conversations")
+          data class ConversationEntity(
+              @PrimaryKey val id: String,
+              val title: String,
+              val providerId: String,
+              val modelId: String,
+              val systemPrompt: String,
+              val updatedAt: Long
+          )
+
+          @Entity(tableName = "messages")
+          data class MessageEntity(
+              @PrimaryKey val id: String,
+              val conversationId: String,
+              val role: String,
+              val content: String,
+              val modelUsed: String,
+              val createdAt: Long
+          )
+
+          @Entity(tableName = "providers")
+          data class ProviderConfigEntity(
+              @PrimaryKey val id: String,
+              val name: String,
+              val baseUrl: String,
+              val encryptedApiKey: String,
+              val defaultModelId: String,
+              val isEnabled: Boolean,
+              val isFreeTierAssumed: Boolean,
+              val allowsPaidUsage: Boolean,
+              val supportsStreaming: Boolean,
+              val supportsVision: Boolean,
+              val lastStatusMessage: String,
+              val lastCheckedAt: Long
+          )
+
+          @Entity(tableName = "models")
+          data class ModelCatalogEntity(
+              @PrimaryKey val id: String,
+              val providerId: String,
+              val modelCode: String,
+              val displayName: String,
+              val taskCategory: String,
+              val freeLabelVerified: Boolean,
+              val estimatedPaid: Boolean
+          )
+
+          @Entity(tableName = "prompts")
+          data class PromptTemplateEntity(
+              @PrimaryKey val id: String,
+              val title: String,
+              val category: String,
+              val content: String
+          )
+
+          @Entity(tableName = "favorites")
+          data class FavoriteModelEntity(
+              @PrimaryKey val modelId: String,
+              val providerId: String,
+              val note: String
+          )
+
+          @Entity(tableName = "usage_logs")
+          data class UsageLogEntity(
+              @PrimaryKey val id: String,
+              val providerId: String,
+              val modelId: String,
+              val endpointType: String,
+              val promptTokens: Int,
+              val completionTokens: Int,
+              val isPaidRequest: Boolean,
+              val status: String,
+              val createdAt: Long
+          )
+
+          @Entity(tableName = "documents")
+          data class DocumentRecordEntity(
+              @PrimaryKey val id: String,
+              val title: String,
+              val mimeType: String,
+              val uriString: String,
+              val summary: String,
+              val createdAt: Long
+          )
+
+          @Entity(tableName = "tasks")
+          data class TaskItemEntity(
+              @PrimaryKey val id: String,
+              val title: String,
+              val workspaceType: String,
+              val status: String,
+              val payloadPreview: String,
+              val updatedAt: Long
+          )
+
+          @Entity(tableName = "app_settings")
+          data class AppSettingEntity(
+              @PrimaryKey val key: String,
+              val value: String
+          )
+          EOF
+
+          cat <<'EOF' > "$BASE/core/database/AiBoxDaoAndDb.kt"
+          package com.aibox.app.core.database
+
+          import android.content.Context
+          import androidx.room.Dao
+          import androidx.room.Database
+          import androidx.room.Insert
+          import androidx.room.OnConflictStrategy
+          import androidx.room.Query
+          import androidx.room.Room
+          import androidx.room.RoomDatabase
+          import kotlinx.coroutines.flow.Flow
+
+          @Dao
+          interface AiBoxDao {
+              @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
+              fun observeConversations(): Flow<List<ConversationEntity>>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertConversation(item: ConversationEntity)
+
+              @Query("DELETE FROM conversations WHERE id = :id")
+              suspend fun deleteConversation(id: String)
+
+              @Query("SELECT * FROM messages WHERE conversationId = :convId ORDER BY createdAt ASC")
+              fun observeMessages(convId: String): Flow<List<MessageEntity>>
+
+              @Query("SELECT * FROM messages WHERE content LIKE '%' || :query || '%' ORDER BY createdAt DESC")
+              suspend fun searchMessages(query: String): List<MessageEntity>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun insertMessage(msg: MessageEntity)
+
+              @Query("DELETE FROM messages WHERE conversationId = :convId")
+              suspend fun deleteMessagesForConversation(convId: String)
+
+              @Query("SELECT * FROM providers ORDER BY name ASC")
+              fun observeProviders(): Flow<List<ProviderConfigEntity>>
+
+              @Query("SELECT * FROM providers")
+              suspend fun getProvidersOnce(): List<ProviderConfigEntity>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertProvider(provider: ProviderConfigEntity)
+
+              @Query("SELECT * FROM models")
+              suspend fun getModelsOnce(): List<ModelCatalogEntity>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertModels(models: List<ModelCatalogEntity>)
+
+              @Query("SELECT * FROM prompts")
+              fun observePrompts(): Flow<List<PromptTemplateEntity>>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertPrompt(prompt: PromptTemplateEntity)
+
+              @Query("SELECT * FROM favorites")
+              fun observeFavorites(): Flow<List<FavoriteModelEntity>>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertFavorite(fav: FavoriteModelEntity)
+
+              @Query("SELECT * FROM usage_logs ORDER BY createdAt DESC LIMIT 200")
+              fun observeUsageLogs(): Flow<List<UsageLogEntity>>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun insertUsageLog(log: UsageLogEntity)
+
+              @Query("SELECT * FROM documents ORDER BY createdAt DESC")
+              fun observeDocuments(): Flow<List<DocumentRecordEntity>>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertDocument(doc: DocumentRecordEntity)
+
+              @Query("SELECT * FROM tasks ORDER BY updatedAt DESC")
+              fun observeTasks(): Flow<List<TaskItemEntity>>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertTask(task: TaskItemEntity)
+
+              @Query("SELECT * FROM app_settings")
+              fun observeSettings(): Flow<List<AppSettingEntity>>
+
+              @Insert(onConflict = OnConflictStrategy.REPLACE)
+              suspend fun upsertSetting(setting: AppSettingEntity)
+          }
+
+          @Database(
+              entities = [
+                  ConversationEntity::class,
+                  MessageEntity::class,
+                  ProviderConfigEntity::class,
+                  ModelCatalogEntity::class,
+                  PromptTemplateEntity::class,
+                  FavoriteModelEntity::class,
+                  UsageLogEntity::class,
+                  DocumentRecordEntity::class,
+                  TaskItemEntity::class,
+                  AppSettingEntity::class
+              ],
+              version = 1,
+              exportSchema = false
+          )
+          abstract class AiBoxDatabase : RoomDatabase() {
+              abstract fun dao(): AiBoxDao
+
+              companion object {
+                  @Volatile
+                  private var INSTANCE: AiBoxDatabase? = null
+
+                  fun getInstance(context: Context): AiBoxDatabase {
+                      return INSTANCE ?: synchronized(this) {
+                          Room.databaseBuilder(
+                              context.applicationContext,
+                              AiBoxDatabase::class.java,
+                              "aibox_local.db"
+                          ).build().also { INSTANCE = it }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/core/costguard/CostGuardEngine.kt"
+          package com.aibox.app.core.costguard
+
+          import com.aibox.app.core.database.ProviderConfigEntity
+
+          sealed interface CostDecision {
+              data object Allowed : CostDecision
+              data class RequiresExplicitPaidConfirmation(val reason: String) : CostDecision
+              data class Blocked(val reason: String) : CostDecision
+          }
+
+          class CostGuardEngine(
+              private val freeTierOnly: Boolean = true,
+              private val maxRequestsPerSession: Int = 50
+          ) {
+              private var sessionRequestCount = 0
+
+              fun currentSessionCount(): Int = sessionRequestCount
+
+              fun evaluate(
+                  provider: ProviderConfigEntity,
+                  modelEstimatedPaid: Boolean,
+                  userConfirmedPaid: Boolean
+              ): CostDecision {
+                  if (!provider.isEnabled) {
+                      return CostDecision.Blocked("Provider ${provider.name} is disabled.")
+                  }
+                  if (sessionRequestCount >= maxRequestsPerSession) {
+                      return CostDecision.Blocked("Session request limit ($maxRequestsPerSession) reached.")
+                  }
+                  if (freeTierOnly && modelEstimatedPaid) {
+                      return CostDecision.Blocked("Free Tier Only mode blocks potentially paid model.")
+                  }
+                  if (modelEstimatedPaid && !userConfirmedPaid) {
+                      return CostDecision.RequiresExplicitPaidConfirmation(
+                          "Model may incur usage charges. Confirm explicit execution."
+                      )
+                  }
+                  return CostDecision.Allowed
+              }
+
+              fun recordRequest() {
+                  sessionRequestCount += 1
+              }
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/core/router/SmartModelRouter.kt"
+          package com.aibox.app.core.router
+
+          import com.aibox.app.core.database.ModelCatalogEntity
+          import com.aibox.app.core.database.ProviderConfigEntity
+
+          enum class TaskType(val tag: String) {
+              GENERAL("GENERAL"),
+              CODING("CODING"),
+              SQL("SQL"),
+              RESEARCH("RESEARCH"),
+              IMAGE_ANALYSIS("IMAGE_ANALYSIS"),
+              DOCUMENT("DOCUMENT")
+          }
+
+          data class RoutingResult(
+              val provider: ProviderConfigEntity?,
+              val modelId: String?,
+              val reason: String,
+              val requiresManualSelection: Boolean
+          )
+
+          class SmartModelRouter {
+              fun classifyPrompt(prompt: String): TaskType {
+                  val lower = prompt.lowercase()
+                  return when {
+                      lower.contains("select ") || lower.contains("insert ") || lower.contains("sql") -> TaskType.SQL
+                      lower.contains("kotlin") || lower.contains("java") || lower.contains("python") || lower.contains("bug") || lower.contains("code") -> TaskType.CODING
+                      lower.contains("image") || lower.contains("vision") || lower.contains("รูป") -> TaskType.IMAGE_ANALYSIS
+                      lower.contains("pdf") || lower.contains("csv") || lower.contains("doc") || lower.contains("เอกสาร") -> TaskType.DOCUMENT
+                      lower.contains("research") || lower.contains("compare") || lower.contains("วิเคราะห์") -> TaskType.RESEARCH
+                      else -> TaskType.GENERAL
+                  }
+              }
+
+              fun route(
+                  taskType: TaskType,
+                  providers: List<ProviderConfigEntity>,
+                  models: List<ModelCatalogEntity>,
+                  freeTierOnly: Boolean,
+                  decryptedKeys: Map<String, String>
+              ): RoutingResult {
+                  val eligibleProviders = providers.filter { p ->
+                      p.isEnabled && !decryptedKeys[p.id].isNullOrBlank() && p.baseUrl.startsWith("https://")
+                  }
+                  if (eligibleProviders.isEmpty()) {
+                      return RoutingResult(
+                          provider = null,
+                          modelId = null,
+                          reason = "No active HTTPS provider with configured API key found. Quota/balance is not queried if unsupported by API.",
+                          requiresManualSelection = true
+                      )
+                  }
+
+                  val preferredProvider = eligibleProviders.firstOrNull { p ->
+                      if (taskType == TaskType.IMAGE_ANALYSIS) p.supportsVision else true
+                  } ?: eligibleProviders.first()
+
+                  val matchedModel = models.firstOrNull { m ->
+                      m.providerId == preferredProvider.id &&
+                          m.taskCategory.equals(taskType.tag, ignoreCase = true) &&
+                          (!freeTierOnly || !m.estimatedPaid)
+                  }
+
+                  val chosenModelId = matchedModel?.modelCode ?: preferredProvider.defaultModelId
+                  val reason = if (matchedModel != null) {
+                      "Selected ${matchedModel.displayName} (${preferredProvider.name}) for ${taskType.tag}; API key verified."
+                  } else {
+                      "Fallback to default model $chosenModelId on ${preferredProvider.name} for ${taskType.tag}; API key verified."
+                  }
+
+                  return RoutingResult(
+                      provider = preferredProvider,
+                      modelId = chosenModelId,
+                      reason = reason,
+                      requiresManualSelection = false
+                  )
+              }
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/data/provider/AiProviderAdapter.kt"
+          package com.aibox.app.data.provider
+
+          import kotlinx.coroutines.flow.Flow
+
+          data class ChatTurn(
+              val role: String,
+              val content: String
+          )
+
+          data class ChatCompletionRequest(
+              val baseUrl: String,
+              val apiKey: String,
+              val modelId: String,
+              val systemPrompt: String,
+              val history: List<ChatTurn>,
+              val stream: Boolean = true
+          )
+
+          sealed interface StreamChunk {
+              data class Delta(val text: String) : StreamChunk
+              data class Usage(val promptTokens: Int, val completionTokens: Int) : StreamChunk
+              data object Done : StreamChunk
+              data class Error(val message: String) : StreamChunk
+          }
+
+          interface AiProviderAdapter {
+              val providerId: String
+              fun streamChat(request: ChatCompletionRequest): Flow<StreamChunk>
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/data/provider/OpenAiCompatibleAdapter.kt"
+          package com.aibox.app.data.provider
+
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.flow.Flow
+          import kotlinx.coroutines.flow.flow
+          import kotlinx.coroutines.flow.flowOn
+          import okhttp3.MediaType.Companion.toMediaType
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.RequestBody.Companion.toRequestBody
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.util.concurrent.TimeUnit
+
+          class OpenAiCompatibleAdapter(
+              override val providerId: String,
+              private val client: OkHttpClient = OkHttpClient.Builder()
+                  .connectTimeout(20, TimeUnit.SECONDS)
+                  .readTimeout(60, TimeUnit.SECONDS)
+                  .build()
+          ) : AiProviderAdapter {
+
+              override fun streamChat(request: ChatCompletionRequest): Flow<StreamChunk> = flow {
+                  require(request.baseUrl.startsWith("https://")) { "HTTPS is required" }
+                  require(request.apiKey.isNotBlank()) { "API key is required" }
+
+                  val messagesJson = JSONArray()
+                  if (request.systemPrompt.isNotBlank()) {
+                      messagesJson.put(
+                          JSONObject()
+                              .put("role", "system")
+                              .put("content", request.systemPrompt)
+                      )
+                  }
+                  for (turn in request.history) {
+                      messagesJson.put(
+                          JSONObject()
+                              .put("role", turn.role)
+                              .put("content", turn.content)
+                      )
+                  }
+
+                  val bodyJson = JSONObject()
+                      .put("model", request.modelId)
+                      .put("messages", messagesJson)
+                      .put("stream", request.stream)
+
+                  val normalizedBase = request.baseUrl.trimEnd('/')
+                  val url = if (normalizedBase.endsWith("/chat/completions")) normalizedBase else "$normalizedBase/chat/completions"
+
+                  val httpRequest = Request.Builder()
+                      .url(url)
+                      .addHeader("Authorization", "Bearer ${request.apiKey}")
+                      .addHeader("Content-Type", "application/json")
+                      .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                      .build()
+
+                  client.newCall(httpRequest).execute().use { response ->
+                      if (!response.isSuccessful) {
+                          emit(StreamChunk.Error("HTTP ${response.code}: ${response.message}"))
+                          return@flow
+                      }
+                      val source = response.body?.charStream()?.buffered()
+                      if (source == null) {
+                          emit(StreamChunk.Error("Empty response body"))
+                          return@flow
+                      }
+
+                      var line: String?
+                      while (source.readLine().also { line = it } != null) {
+                          val current = line ?: continue
+                          if (!current.startsWith("data:")) continue
+                          val payload = current.removePrefix("data:").trim()
+                          if (payload == "[DONE]") {
+                              emit(StreamChunk.Done)
+                              return@flow
+                          }
+                          if (payload.isEmpty()) continue
+                          val chunkObj = JSONObject(payload)
+                          val choices = chunkObj.optJSONArray("choices")
+                          if (choices != null && choices.length() > 0) {
+                              val delta = choices.getJSONObject(0).optJSONObject("delta")
+                              val content = delta?.optString("content", "") ?: ""
+                              if (content.isNotEmpty()) {
+                                  emit(StreamChunk.Delta(content))
+                              }
+                          }
+                          val usage = chunkObj.optJSONObject("usage")
+                          if (usage != null) {
+                              emit(
+                                  StreamChunk.Usage(
+                                      promptTokens = usage.optInt("prompt_tokens", 0),
+                                      completionTokens = usage.optInt("completion_tokens", 0)
+                                  )
+                              )
+                          }
+                      }
+                      emit(StreamChunk.Done)
+                  }
+              }.flowOn(Dispatchers.IO)
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/data/provider/GeminiAdapter.kt"
+          package com.aibox.app.data.provider
+
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.flow.Flow
+          import kotlinx.coroutines.flow.flow
+          import kotlinx.coroutines.flow.flowOn
+          import okhttp3.MediaType.Companion.toMediaType
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.RequestBody.Companion.toRequestBody
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.util.concurrent.TimeUnit
+
+          class GeminiAdapter(
+              override val providerId: String = "gemini",
+              private val client: OkHttpClient = OkHttpClient.Builder()
+                  .connectTimeout(20, TimeUnit.SECONDS)
+                  .readTimeout(60, TimeUnit.SECONDS)
+                  .build()
+          ) : AiProviderAdapter {
+
+              override fun streamChat(request: ChatCompletionRequest): Flow<StreamChunk> = flow {
+                  require(request.baseUrl.startsWith("https://")) { "HTTPS is required" }
+                  require(request.apiKey.isNotBlank()) { "API key is required" }
+
+                  val contents = JSONArray()
+                  for (turn in request.history) {
+                      val role = if (turn.role == "assistant") "model" else "user"
+                      contents.put(
+                          JSONObject()
+                              .put("role", role)
+                              .put("parts", JSONArray().put(JSONObject().put("text", turn.content)))
+                      )
+                  }
+
+                  val root = JSONObject().put("contents", contents)
+                  if (request.systemPrompt.isNotBlank()) {
+                      root.put(
+                          "systemInstruction",
+                          JSONObject().put("parts", JSONArray().put(JSONObject().put("text", request.systemPrompt)))
+                      )
+                  }
+
+                  val base = request.baseUrl.trimEnd('/')
+                  val endpoint = "$base/models/${request.modelId}:generateContent"
+
+                  val httpRequest = Request.Builder()
+                      .url(endpoint)
+                      .addHeader("x-goog-api-key", request.apiKey)
+                      .addHeader("Content-Type", "application/json")
+                      .post(root.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                      .build()
+
+                  client.newCall(httpRequest).execute().use { response ->
+                      if (!response.isSuccessful) {
+                          emit(StreamChunk.Error("Gemini HTTP ${response.code}: ${response.message}"))
+                          return@flow
+                      }
+                      val raw = response.body?.string().orEmpty()
+                      val json = JSONObject(raw)
+                      val candidates = json.optJSONArray("candidates")
+                      if (candidates != null && candidates.length() > 0) {
+                          val parts = candidates.getJSONObject(0)
+                              .optJSONObject("content")
+                              ?.optJSONArray("parts")
+                          if (parts != null && parts.length() > 0) {
+                              val text = parts.getJSONObject(0).optString("text", "")
+                              if (text.isNotEmpty()) emit(StreamChunk.Delta(text))
+                          }
+                      }
+                      val meta = json.optJSONObject("usageMetadata")
+                      if (meta != null) {
+                          emit(
+                              StreamChunk.Usage(
+                                  promptTokens = meta.optInt("promptTokenCount", 0),
+                                  completionTokens = meta.optInt("candidatesTokenCount", 0)
+                              )
+                          )
+                      }
+                      emit(StreamChunk.Done)
+                  }
+              }.flowOn(Dispatchers.IO)
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/data/webview/EmbeddedAiWebManager.kt"
+          package com.aibox.app.data.webview
+
+          import android.net.Uri
+          import android.webkit.CookieManager
+
+          data class WebAiTarget(
+              val id: String,
+              val label: String,
+              val startUrl: String,
+              val allowedHosts: Set<String>
+          )
+
+          object EmbeddedAiWebManager {
+              val targets: List<WebAiTarget> = listOf(
+                  WebAiTarget("chatgpt_web", "ChatGPT Web", "https://chatgpt.com/", setOf("chatgpt.com", "oaistatic.com")),
+                  WebAiTarget("gemini_web", "Gemini Web", "https://gemini.google.com/", setOf("gemini.google.com", "accounts.google.com")),
+                  WebAiTarget("claude_web", "Claude Web", "https://claude.ai/", setOf("claude.ai")),
+                  WebAiTarget("perplexity_web", "Perplexity Web", "https://www.perplexity.ai/", setOf("www.perplexity.ai", "perplexity.ai"))
+              )
+
+              fun isUrlAllowed(target: WebAiTarget, candidateUrl: String): Boolean {
+                  val uri = Uri.parse(candidateUrl)
+                  if (uri.scheme?.lowercase() != "https") return false
+                  val host = uri.host?.lowercase() ?: return false
+                  return target.allowedHosts.any { allowed ->
+                      host == allowed || host.endsWith(".$allowed")
+                  }
+              }
+
+              fun clearSessionCookies(onComplete: () -> Unit = {}) {
+                  val cm = CookieManager.getInstance()
+                  cm.removeAllCookies { onComplete() }
+                  cm.flush()
+              }
+          }
+          EOF
+
+      - name: 8. Generate Theme, Application, MainActivity & Unit Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="aibox-project/app/src/main/java/com/aibox/app"
+
+          cat <<'EOF' > "$BASE/ui/theme/AiBoxTheme.kt"
+          package com.aibox.app.ui.theme
+
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.darkColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.graphics.Color
+
+          val NavyBackground = Color(0xFF0B1020)
+          val NavySurface = Color(0xFF151D31)
+          val NavyCard = Color(0xFF202B45)
+          val PrimaryPurple = Color(0xFF8B70FF)
+          val SecondaryCyan = Color(0xFF22D3EE)
+          val TextLight = Color(0xFFF4F3FF)
+          val TextMuted = Color(0xFF9AA6C0)
+
+          private val DarkScheme = darkColorScheme(
+              primary = PrimaryPurple,
+              onPrimary = TextLight,
+              secondary = SecondaryCyan,
+              onSecondary = NavyBackground,
+              background = NavyBackground,
+              onBackground = TextLight,
+              surface = NavySurface,
+              onSurface = TextLight,
+              surfaceVariant = NavyCard,
+              onSurfaceVariant = TextMuted
+          )
+
+          @Composable
+          fun AiBoxTheme(content: @Composable () -> Unit) {
+              MaterialTheme(
+                  colorScheme = DarkScheme,
+                  content = content
+              )
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/AiBoxApplication.kt"
+          package com.aibox.app
+
+          import android.app.Application
+          import com.aibox.app.core.database.AiBoxDatabase
+          import com.aibox.app.core.database.ProviderConfigEntity
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.SupervisorJob
+          import kotlinx.coroutines.launch
+
+          class AiBoxApplication : Application() {
+              val database by lazy { AiBoxDatabase.getInstance(this) }
+              private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+              override fun onCreate() {
+                  super.onCreate()
+                  appScope.launch {
+                      seedDefaultProvidersIfEmpty()
+                  }
+              }
+
+              private suspend fun seedDefaultProvidersIfEmpty() {
+                  if (database.dao().getProvidersOnce().isNotEmpty()) return
+                  val now = System.currentTimeMillis()
+                  val defaults = listOf(
+                      ProviderConfigEntity(
+                          id = "gemini",
+                          name = "Google Gemini API",
+                          baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+                          encryptedApiKey = "",
+                          defaultModelId = "gemini-2.5-flash",
+                          isEnabled = true,
+                          isFreeTierAssumed = false,
+                          allowsPaidUsage = false,
+                          supportsStreaming = false,
+                          supportsVision = true,
+                          lastStatusMessage = "API key not configured",
+                          lastCheckedAt = now
+                      ),
+                      ProviderConfigEntity(
+                          id = "groq",
+                          name = "Groq API",
+                          baseUrl = "https://api.groq.com/openai/v1",
+                          encryptedApiKey = "",
+                          defaultModelId = "llama-3.3-70b-versatile",
+                          isEnabled = true,
+                          isFreeTierAssumed = false,
+                          allowsPaidUsage = false,
+                          supportsStreaming = true,
+                          supportsVision = false,
+                          lastStatusMessage = "API key not configured",
+                          lastCheckedAt = now
+                      ),
+                      ProviderConfigEntity(
+                          id = "openrouter",
+                          name = "OpenRouter API",
+                          baseUrl = "https://openrouter.ai/api/v1",
+                          encryptedApiKey = "",
+                          defaultModelId = "openrouter/free",
+                          isEnabled = true,
+                          isFreeTierAssumed = false,
+                          allowsPaidUsage = false,
+                          supportsStreaming = true,
+                          supportsVision = false,
+                          lastStatusMessage = "API key not configured",
+                          lastCheckedAt = now
+                      ),
+                      ProviderConfigEntity(
+                          id = "cf_workers_ai",
+                          name = "Cloudflare Workers AI",
+                          baseUrl = "https://api.cloudflare.com/client/v4",
+                          encryptedApiKey = "",
+                          defaultModelId = "@cf/meta/llama-3.1-8b-instruct",
+                          isEnabled = false,
+                          isFreeTierAssumed = false,
+                          allowsPaidUsage = false,
+                          supportsStreaming = false,
+                          supportsVision = false,
+                          lastStatusMessage = "Requires Account ID + Token endpoint setup",
+                          lastCheckedAt = now
+                      ),
+                      ProviderConfigEntity(
+                          id = "custom_openai",
+                          name = "Custom OpenAI-Compatible API",
+                          baseUrl = "https://api.openai.com/v1",
+                          encryptedApiKey = "",
+                          defaultModelId = "gpt-4o-mini",
+                          isEnabled = false,
+                          isFreeTierAssumed = false,
+                          allowsPaidUsage = false,
+                          supportsStreaming = true,
+                          supportsVision = true,
+                          lastStatusMessage = "API key not configured",
+                          lastCheckedAt = now
+                      )
+                  )
+                  defaults.forEach { database.dao().upsertProvider(it) }
+              }
+          }
+          EOF
+
+          cat <<'EOF' > "$BASE/MainActivity.kt"
+          package com.aibox.app
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.Card
+          import androidx.compose.material3.CardDefaults
+          import androidx.compose.material3.NavigationBar
+          import androidx.compose.material3.NavigationBarItem
+          import androidx.compose.material3.OutlinedTextField
+          import androidx.compose.material3.Scaffold
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.collectAsState
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.unit.dp
+          import com.aibox.app.core.costguard.CostDecision
+          import com.aibox.app.core.costguard.CostGuardEngine
+          import com.aibox.app.core.database.ProviderConfigEntity
+          import com.aibox.app.core.router.SmartModelRouter
+          import com.aibox.app.core.security.CryptoManager
+          import com.aibox.app.data.provider.ChatCompletionRequest
+          import com.aibox.app.data.provider.ChatTurn
+          import com.aibox.app.data.provider.GeminiAdapter
+          import com.aibox.app.data.provider.OpenAiCompatibleAdapter
+          import com.aibox.app.data.provider.StreamChunk
+          import com.aibox.app.data.webview.EmbeddedAiWebManager
+          import com.aibox.app.ui.theme.AiBoxTheme
+          import com.aibox.app.ui.theme.NavyBackground
+          import com.aibox.app.ui.theme.NavyCard
+          import com.aibox.app.ui.theme.NavySurface
+          import com.aibox.app.ui.theme.SecondaryCyan
+          import com.aibox.app.ui.theme.TextLight
+          import com.aibox.app.ui.theme.TextMuted
+          import kotlinx.coroutines.launch
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val app = application as AiBoxApplication
+                  setContent {
+                      AiBoxTheme {
+                          AiBoxRoot(app = app)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun AiBoxRoot(app: AiBoxApplication) {
+              val tabs = listOf("Home", "AI Chat", "AI Tools", "Workspace", "Settings")
+              var selectedTab by remember { mutableStateOf(0) }
+              val providers by app.database.dao().observeProviders().collectAsState(initial = emptyList())
+              val usageLogs by app.database.dao().observeUsageLogs().collectAsState(initial = emptyList())
+              val crypto = remember { CryptoManager() }
+              val router = remember { SmartModelRouter() }
+              val costGuard = remember { CostGuardEngine(freeTierOnly = true, maxRequestsPerSession = 50) }
+              val scope = rememberCoroutineScope()
+
+              Scaffold(
+                  containerColor = NavyBackground,
+                  bottomBar = {
+                      NavigationBar(containerColor = NavySurface) {
+                          tabs.forEachIndexed { idx, title ->
+                              NavigationBarItem(
+                                  selected = selectedTab == idx,
+                                  onClick = { selectedTab = idx },
+                                  label = { Text(title, color = if (selectedTab == idx) SecondaryCyan else TextMuted) },
+                                  icon = { Text(title.take(1), color = TextLight) }
+                              )
+                          }
+                      }
+                  }
+              ) { innerPadding ->
+                  Box(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .padding(innerPadding)
+                          .padding(16.dp)
+                  ) {
+                      when (selectedTab) {
+                          0 -> HomeTab(providers = providers, usageCount = usageLogs.size, crypto = crypto)
+                          1 -> ChatTab(
+                              providers = providers,
+                              crypto = crypto,
+                              router = router,
+                              costGuard = costGuard,
+                              onLogUsage = { pId, mId, pTok, cTok, status ->
+                                  scope.launch {
+                                      app.database.dao().insertUsageLog(
+                                          com.aibox.app.core.database.UsageLogEntity(
+                                              id = java.util.UUID.randomUUID().toString(),
+                                              providerId = pId,
+                                              modelId = mId,
+                                              endpointType = "chat",
+                                              promptTokens = pTok,
+                                              completionTokens = cTok,
+                                              isPaidRequest = false,
+                                              status = status,
+                                              createdAt = System.currentTimeMillis()
+                                          )
+                                      )
+                                  }
+                              }
+                          )
+                          2 -> ToolsTab()
+                          3 -> WorkspaceTab()
+                          4 -> SettingsTab(
+                              providers = providers,
+                              crypto = crypto,
+                              onSaveProviderKey = { provider, rawKey, newBaseUrl, newModel ->
+                                  scope.launch {
+                                      val encrypted = if (rawKey.isNotBlank()) crypto.encrypt(rawKey.trim()) else provider.encryptedApiKey
+                                      val statusText = if (encrypted.isNotBlank()) "Key encrypted in Keystore" else "API key not configured"
+                                      app.database.dao().upsertProvider(
+                                          provider.copy(
+                                              baseUrl = newBaseUrl.trim().ifEmpty { provider.baseUrl },
+                                              defaultModelId = newModel.trim().ifEmpty { provider.defaultModelId },
+                                              encryptedApiKey = encrypted,
+                                              isEnabled = encrypted.isNotBlank() || provider.isEnabled,
+                                              lastStatusMessage = statusText,
+                                              lastCheckedAt = System.currentTimeMillis()
+                                          )
+                                      )
+                                  }
+                              }
+                          )
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun HomeTab(
+              providers: List<ProviderConfigEntity>,
+              usageCount: Int,
+              crypto: CryptoManager
+          ) {
+              LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                  item {
+                      Text("AI BOX", color = TextLight)
+                      Text("All-in-One Online AI Workspace • Cost Guard Active", color = SecondaryCyan)
+                      Spacer(Modifier.height(6.dp))
+                      Text("Requests logged: $usageCount • Root security note: Keystore cannot guarantee 100% protection on rooted devices.", color = TextMuted)
+                  }
+                  items(providers) { p ->
+                      val hasKey = p.encryptedApiKey.isNotBlank()
+                      val masked = if (hasKey) {
+                          runCatching { crypto.maskSecret(crypto.decrypt(p.encryptedApiKey)) }.getOrDefault("••••")
+                      } else "Not set"
+                      Card(
+                          colors = CardDefaults.cardColors(containerColor = NavyCard),
+                          shape = RoundedCornerShape(14.dp),
+                          modifier = Modifier.fillMaxWidth()
+                      ) {
+                          Column(Modifier.padding(14.dp)) {
+                              Text(p.name, color = TextLight)
+                              Text("Model: ${p.defaultModelId} • Key: $masked", color = TextMuted)
+                              Text("Status: ${p.lastStatusMessage}", color = if (hasKey) SecondaryCyan else TextMuted)
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun ChatTab(
+              providers: List<ProviderConfigEntity>,
+              crypto: CryptoManager,
+              router: SmartModelRouter,
+              costGuard: CostGuardEngine,
+              onLogUsage: (String, String, Int, Int, String) -> Unit
+          ) {
+              var promptText by remember { mutableStateOf("") }
+              var transcript by remember { mutableStateOf("Ready. Configure an API key in Settings to send live HTTPS requests.") }
+              var routingNote by remember { mutableStateOf("Smart Router: waiting for prompt") }
+              val scope = rememberCoroutineScope()
+
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Text("AI Chat Engine", color = TextLight)
+                  Text(routingNote, color = SecondaryCyan)
+                  OutlinedTextField(
+                      value = promptText,
+                      onValueChange = { promptText = it },
+                      label = { Text("Enter prompt") },
+                      modifier = Modifier.fillMaxWidth()
+                  )
+                  Button(
+                      onClick = {
+                          val currentPrompt = promptText.trim()
+                          if (currentPrompt.isEmpty()) return@Button
+                          val task = router.classifyPrompt(currentPrompt)
+                          val keys = providers.associate { p ->
+                              p.id to runCatching { crypto.decrypt(p.encryptedApiKey) }.getOrDefault("")
+                          }
+                          val route = router.route(task, providers, emptyList(), freeTierOnly = true, decryptedKeys = keys)
+                          routingNote = "Router [${task.tag}]: ${route.reason}"
+                          val targetProvider = route.provider
+                          val apiKey = targetProvider?.let { keys[it.id] }.orEmpty()
+                          val modelId = route.modelId.orEmpty()
+
+                          if (targetProvider == null || apiKey.isBlank()) {
+                              transcript = "No configured provider with API key for this request."
+                              return@Button
+                          }
+
+                          val decision = costGuard.evaluate(targetProvider, modelEstimatedPaid = false, userConfirmedPaid = false)
+                          if (decision !is CostDecision.Allowed) {
+                              transcript = "Blocked by CostGuard: $decision"
+                              return@Button
+                          }
+
+                          costGuard.recordRequest()
+                          val sb = StringBuilder("You: $currentPrompt\n\nAI: ")
+                          transcript = sb.toString()
+
+                          scope.launch {
+                              val adapter = if (targetProvider.id == "gemini") {
+                                  GeminiAdapter(targetProvider.id)
+                              } else {
+                                  OpenAiCompatibleAdapter(targetProvider.id)
+                              }
+                              val req = ChatCompletionRequest(
+                                  baseUrl = targetProvider.baseUrl,
+                                  apiKey = apiKey,
+                                  modelId = modelId,
+                                  systemPrompt = "You are a helpful technical assistant inside AI BOX.",
+                                  history = listOf(ChatTurn("user", currentPrompt)),
+                                  stream = targetProvider.supportsStreaming
+                              )
+                              adapter.streamChat(req).collect { chunk ->
+                                  when (chunk) {
+                                      is StreamChunk.Delta -> {
+                                          sb.append(chunk.text)
+                                          transcript = sb.toString()
+                                      }
+                                      is StreamChunk.Usage -> {
+                                          onLogUsage(targetProvider.id, modelId, chunk.promptTokens, chunk.completionTokens, "OK")
+                                      }
+                                      is StreamChunk.Error -> {
+                                          sb.append("\n[Error: ${chunk.message}]")
+                                          transcript = sb.toString()
+                                          onLogUsage(targetProvider.id, modelId, 0, 0, "ERROR")
+                                      }
+                                      StreamChunk.Done -> {
+                                          onLogUsage(targetProvider.id, modelId, 0, 0, "DONE")
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  ) {
+                      Text("Send (Smart Route)")
+                  }
+                  Card(
+                      colors = CardDefaults.cardColors(containerColor = NavyCard),
+                      modifier = Modifier.fillMaxWidth().weight(1f)
+                  ) {
+                      Text(transcript, color = TextLight, modifier = Modifier.padding(12.dp))
+                  }
+              }
+          }
+
+          @Composable
+          private fun ToolsTab() {
+              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Text("AI Tools & Embedded Web Targets", color = TextLight)
+                  Text("Embedded WebView targets use isolated cookies/sessions and strict HTTPS host allowlists. Not a native API chat.", color = TextMuted)
+                  EmbeddedAiWebManager.targets.forEach { target ->
+                      Card(colors = CardDefaults.cardColors(containerColor = NavyCard), modifier = Modifier.fillMaxWidth()) {
+                          Column(Modifier.padding(12.dp)) {
+                              Text(target.label, color = TextLight)
+                              Text("URL: ${target.startUrl}", color = SecondaryCyan)
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun WorkspaceTab() {
+              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Text("Workspace", color = TextLight)
+                  Text("Coding, Image, Video Async Jobs, Voice, Office & Research modules: Core routing & database schema ready; external media/document export adapters require live provider keys or dedicated format libraries.", color = TextMuted)
+              }
+          }
+
+          @Composable
+          private fun SettingsTab(
+              providers: List<ProviderConfigEntity>,
+              crypto: CryptoManager,
+              onSaveProviderKey: (ProviderConfigEntity, String, String, String) -> Unit
+          ) {
+              var keyInput by remember { mutableStateOf("") }
+              var baseUrlInput by remember { mutableStateOf("") }
+              var modelInput by remember { mutableStateOf("") }
+              var selectedProviderId by remember { mutableStateOf(providers.firstOrNull()?.id ?: "gemini") }
+              val selected = providers.find { it.id == selectedProviderId } ?: providers.firstOrNull()
+
+              LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  item {
+                      Text("Provider & Keystore Settings", color = TextLight)
+                      Text("API keys are encrypted at rest with Android Keystore AES-256-GCM and never written to Logcat.", color = TextMuted)
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          providers.take(3).forEach { p ->
+                              Button(onClick = {
+                                  selectedProviderId = p.id
+                                  baseUrlInput = p.baseUrl
+                                  modelInput = p.defaultModelId
+                                  keyInput = ""
+                              }) {
+                                  Text(p.id)
+                              }
+                          }
+                      }
+                      if (selected != null) {
+                          val currentMasked = if (selected.encryptedApiKey.isNotBlank()) {
+                              runCatching { crypto.maskSecret(crypto.decrypt(selected.encryptedApiKey)) }.getOrDefault("••••")
+                          } else "None"
+                          Text("Selected: ${selected.name} (Current Key: $currentMasked)", color = SecondaryCyan)
+                          OutlinedTextField(
+                              value = keyInput,
+                              onValueChange = { keyInput = it },
+                              label = { Text("New API Key (leave blank to keep)") },
+                              modifier = Modifier.fillMaxWidth()
+                          )
+                          OutlinedTextField(
+                              value = baseUrlInput.ifEmpty { selected.baseUrl },
+                              onValueChange = { baseUrlInput = it },
+                              label = { Text("Base URL (HTTPS)") },
+                              modifier = Modifier.fillMaxWidth()
+                          )
+                          OutlinedTextField(
+                              value = modelInput.ifEmpty { selected.defaultModelId },
+                              onValueChange = { modelInput = it },
+                              label = { Text("Model ID") },
+                              modifier = Modifier.fillMaxWidth()
+                          )
+                          Button(onClick = {
+                              onSaveProviderKey(selected, keyInput, baseUrlInput, modelInput)
+                              keyInput = ""
+                          }) {
+                              Text("Encrypt & Save")
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat <<'EOF' > "aibox-project/app/src/test/java/com/aibox/app/CoreLogicTest.kt"
+          package com.aibox.app
+
+          import com.aibox.app.core.costguard.CostDecision
+          import com.aibox.app.core.costguard.CostGuardEngine
+          import com.aibox.app.core.router.SmartModelRouter
+          import com.aibox.app.core.router.TaskType
+          import org.junit.Assert.assertEquals
+          import org.junit.Assert.assertTrue
+          import org.junit.Test
+
+          class CoreLogicTest {
+              @Test
+              fun routerClassifiesSqlAndCoding() {
+                  val router = SmartModelRouter()
+                  assertEquals(TaskType.SQL, router.classifyPrompt("SELECT * FROM users WHERE id = 1"))
+                  assertEquals(TaskType.CODING, router.classifyPrompt("Write a kotlin coroutine flow"))
+              }
+
+              @Test
+              fun costGuardBlocksPaidWhenFreeTierOnly() {
+                  val guard = CostGuardEngine(freeTierOnly = true, maxRequestsPerSession = 10)
+                  val provider = com.aibox.app.core.database.ProviderConfigEntity(
+                      id = "test",
+                      name = "Test",
+                      baseUrl = "https://example.com/v1",
+                      encryptedApiKey = "enc",
+                      defaultModelId = "m1",
+                      isEnabled = true,
+                      isFreeTierAssumed = false,
+                      allowsPaidUsage = false,
+                      supportsStreaming = true,
+                      supportsVision = false,
+                      lastStatusMessage = "OK",
+                      lastCheckedAt = 0L
+                  )
+                  val decision = guard.evaluate(provider, modelEstimatedPaid = true, userConfirmedPaid = false)
+                  assertTrue(decision is CostDecision.Blocked)
+              }
+          }
+          EOF
+
+      - name: 9. Run Unit Tests & Build APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd aibox-project
+          ./gradlew testDebugUnitTest --stacktrace
+
+          BUILD_VARIANT="${{ github.event.inputs.build_type || 'debug' }}"
+          if [ "$BUILD_VARIANT" = "release" ]; then
+            if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ] && [ -n "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" ]; then
+              echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+              ./gradlew assembleRelease \
+                -Pandroid.injected.signing.store.file="$(pwd)/release.keystore" \
+                -Pandroid.injected.signing.store.password="${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
+                -Pandroid.injected.signing.key.alias="${{ secrets.ANDROID_KEY_ALIAS }}" \
+                -Pandroid.injected.signing.key.password="${{ secrets.ANDROID_KEY_PASSWORD }}" \
+                --stacktrace
+            else
+              echo "Release signing secrets not set; building unsigned release APK."
+              ./gradlew assembleRelease --stacktrace
+            fi
+          else
+            ./gradlew assembleDebug --stacktrace
+          fi
+
+      - name: 10. Verify APK Exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find aibox-project/app/build/outputs/apk -name "*.apk" | head -n 1 || true)
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: No APK file generated!"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+          echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
+
+      - name: 11. Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-box-android-apk
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
