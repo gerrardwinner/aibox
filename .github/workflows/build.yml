@@ -143,7 +143,7 @@ jobs:
                   minSdk = ${ANDROID_MIN_SDK}
                   targetSdk = ${ANDROID_TARGET_SDK}
                   versionCode = 1
-                  versionName = "1.0.0-complete"
+                  versionName = "1.0.1-complete"
                   testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
               }
 
@@ -487,7 +487,7 @@ jobs:
               @Query("DELETE FROM messages WHERE conversationId = :convId")
               suspend fun deleteMessagesForConversation(convId: String)
 
-              @Query("SELECT * FROM providers ORDER BY name ASC")
+              @Query("SELECT * FROM providers ORDER BY CASE id WHEN 'gemini' THEN 1 WHEN 'groq' THEN 2 WHEN 'openrouter' THEN 3 WHEN 'cf_workers_ai' THEN 4 ELSE 5 END, name ASC")
               fun observeProviders(): Flow<List<ProviderConfigEntity>>
 
               @Query("SELECT * FROM providers")
@@ -1113,12 +1113,18 @@ jobs:
           cat <<'EOF' > "$BASE/MainActivity.kt"
           package com.aibox.app
 
+          import android.annotation.SuppressLint
           import android.os.Bundle
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
+          import androidx.compose.foundation.clickable
           import androidx.compose.foundation.layout.Arrangement
           import androidx.compose.foundation.layout.Box
           import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.PaddingValues
           import androidx.compose.foundation.layout.Row
           import androidx.compose.foundation.layout.Spacer
           import androidx.compose.foundation.layout.fillMaxSize
@@ -1126,17 +1132,21 @@ jobs:
           import androidx.compose.foundation.layout.height
           import androidx.compose.foundation.layout.padding
           import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.LazyRow
           import androidx.compose.foundation.lazy.items
           import androidx.compose.foundation.shape.RoundedCornerShape
           import androidx.compose.material3.Button
+          import androidx.compose.material3.ButtonDefaults
           import androidx.compose.material3.Card
           import androidx.compose.material3.CardDefaults
           import androidx.compose.material3.NavigationBar
           import androidx.compose.material3.NavigationBarItem
+          import androidx.compose.material3.OutlinedButton
           import androidx.compose.material3.OutlinedTextField
           import androidx.compose.material3.Scaffold
           import androidx.compose.material3.Text
           import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
           import androidx.compose.runtime.collectAsState
           import androidx.compose.runtime.getValue
           import androidx.compose.runtime.mutableStateOf
@@ -1144,7 +1154,10 @@ jobs:
           import androidx.compose.runtime.rememberCoroutineScope
           import androidx.compose.runtime.setValue
           import androidx.compose.ui.Modifier
+          import androidx.compose.ui.text.style.TextOverflow
           import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.compose.ui.viewinterop.AndroidView
           import com.aibox.app.core.costguard.CostDecision
           import com.aibox.app.core.costguard.CostGuardEngine
           import com.aibox.app.core.database.ProviderConfigEntity
@@ -1156,10 +1169,12 @@ jobs:
           import com.aibox.app.data.provider.OpenAiCompatibleAdapter
           import com.aibox.app.data.provider.StreamChunk
           import com.aibox.app.data.webview.EmbeddedAiWebManager
+          import com.aibox.app.data.webview.WebAiTarget
           import com.aibox.app.ui.theme.AiBoxTheme
           import com.aibox.app.ui.theme.NavyBackground
           import com.aibox.app.ui.theme.NavyCard
           import com.aibox.app.ui.theme.NavySurface
+          import com.aibox.app.ui.theme.PrimaryPurple
           import com.aibox.app.ui.theme.SecondaryCyan
           import com.aibox.app.ui.theme.TextLight
           import com.aibox.app.ui.theme.TextMuted
@@ -1196,7 +1211,16 @@ jobs:
                               NavigationBarItem(
                                   selected = selectedTab == idx,
                                   onClick = { selectedTab = idx },
-                                  label = { Text(title, color = if (selectedTab == idx) SecondaryCyan else TextMuted) },
+                                  label = {
+                                      Text(
+                                          text = title,
+                                          fontSize = 11.sp,
+                                          maxLines = 1,
+                                          softWrap = false,
+                                          overflow = TextOverflow.Ellipsis,
+                                          color = if (selectedTab == idx) SecondaryCyan else TextMuted
+                                      )
+                                  },
                                   icon = { Text(title.take(1), color = TextLight) }
                               )
                           }
@@ -1392,18 +1416,89 @@ jobs:
               }
           }
 
+          @SuppressLint("SetJavaScriptEnabled")
           @Composable
           private fun ToolsTab() {
-              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                  Text("AI Tools & Embedded Web Targets", color = TextLight)
-                  Text("Embedded WebView targets use isolated cookies/sessions and strict HTTPS host allowlists. Not a native API chat.", color = TextMuted)
-                  EmbeddedAiWebManager.targets.forEach { target ->
-                      Card(colors = CardDefaults.cardColors(containerColor = NavyCard), modifier = Modifier.fillMaxWidth()) {
-                          Column(Modifier.padding(12.dp)) {
-                              Text(target.label, color = TextLight)
-                              Text("URL: ${target.startUrl}", color = SecondaryCyan)
+              var activeTarget by remember { mutableStateOf<WebAiTarget?>(null) }
+              var webViewRef by remember { mutableStateOf<WebView?>(null) }
+              var statusText by remember { mutableStateOf("") }
+
+              val currentTarget = activeTarget
+              if (currentTarget == null) {
+                  LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                      item {
+                          Text("AI Tools & Embedded Web Targets", color = TextLight)
+                          Text("Tap a target to open isolated HTTPS WebView session.", color = TextMuted)
+                      }
+                      items(EmbeddedAiWebManager.targets) { target ->
+                          Card(
+                              colors = CardDefaults.cardColors(containerColor = NavyCard),
+                              shape = RoundedCornerShape(14.dp),
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .clickable {
+                                      statusText = ""
+                                      activeTarget = target
+                                  }
+                          ) {
+                              Column(Modifier.padding(14.dp)) {
+                                  Text(target.label, color = TextLight)
+                                  Text("URL: ${target.startUrl}", color = SecondaryCyan)
+                              }
                           }
                       }
+                  }
+              } else {
+                  Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          OutlinedButton(onClick = {
+                              if (webViewRef?.canGoBack() == true) webViewRef?.goBack()
+                          }) {
+                              Text("Back", color = TextLight)
+                          }
+                          OutlinedButton(onClick = {
+                              EmbeddedAiWebManager.clearSessionCookies {
+                                  statusText = "Session cookies cleared"
+                              }
+                          }) {
+                              Text("Clear Cookies", color = TextLight)
+                          }
+                          Button(onClick = {
+                              webViewRef = null
+                              activeTarget = null
+                          }) {
+                              Text("Close")
+                          }
+                      }
+                      Text("${currentTarget.label} • ${currentTarget.startUrl}", color = SecondaryCyan, fontSize = 12.sp)
+                      if (statusText.isNotEmpty()) {
+                          Text(statusText, color = TextMuted, fontSize = 12.sp)
+                      }
+                      AndroidView(
+                          modifier = Modifier.fillMaxWidth().weight(1f),
+                          factory = { ctx ->
+                              WebView(ctx).apply {
+                                  settings.javaScriptEnabled = true
+                                  settings.domStorageEnabled = true
+                                  webViewClient = object : WebViewClient() {
+                                      override fun shouldOverrideUrlLoading(
+                                          view: WebView?,
+                                          request: WebResourceRequest?
+                                      ): Boolean {
+                                          val url = request?.url?.toString() ?: return true
+                                          return if (EmbeddedAiWebManager.isUrlAllowed(currentTarget, url)) {
+                                              false
+                                          } else {
+                                              statusText = "Blocked external host: $url"
+                                              true
+                                          }
+                                      }
+                                  }
+                                  loadUrl(currentTarget.startUrl)
+                                  webViewRef = this
+                              }
+                          }
+                      )
                   }
               }
           }
@@ -1422,25 +1517,39 @@ jobs:
               crypto: CryptoManager,
               onSaveProviderKey: (ProviderConfigEntity, String, String, String) -> Unit
           ) {
-              var keyInput by remember { mutableStateOf("") }
-              var baseUrlInput by remember { mutableStateOf("") }
-              var modelInput by remember { mutableStateOf("") }
-              var selectedProviderId by remember { mutableStateOf(providers.firstOrNull()?.id ?: "gemini") }
+              var selectedProviderId by remember { mutableStateOf("gemini") }
               val selected = providers.find { it.id == selectedProviderId } ?: providers.firstOrNull()
+              var keyInput by remember { mutableStateOf("") }
+              var baseUrlInput by remember { mutableStateOf(selected?.baseUrl ?: "") }
+              var modelInput by remember { mutableStateOf(selected?.defaultModelId ?: "") }
+
+              LaunchedEffect(selected?.id) {
+                  if (selected != null) {
+                      baseUrlInput = selected.baseUrl
+                      modelInput = selected.defaultModelId
+                      keyInput = ""
+                  }
+              }
 
               LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                   item {
                       Text("Provider & Keystore Settings", color = TextLight)
                       Text("API keys are encrypted at rest with Android Keystore AES-256-GCM and never written to Logcat.", color = TextMuted)
-                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                          providers.take(3).forEach { p ->
-                              Button(onClick = {
-                                  selectedProviderId = p.id
-                                  baseUrlInput = p.baseUrl
-                                  modelInput = p.defaultModelId
-                                  keyInput = ""
-                              }) {
-                                  Text(p.id)
+                      Spacer(Modifier.height(4.dp))
+                      LazyRow(
+                          horizontalArrangement = Arrangement.spacedBy(8.dp),
+                          contentPadding = PaddingValues(end = 8.dp)
+                      ) {
+                          items(providers) { p ->
+                              val isSelected = p.id == selected?.id
+                              Button(
+                                  onClick = { selectedProviderId = p.id },
+                                  colors = ButtonDefaults.buttonColors(
+                                      containerColor = if (isSelected) PrimaryPurple else NavyCard,
+                                      contentColor = TextLight
+                                  )
+                              ) {
+                                  Text(p.id, maxLines = 1, softWrap = false)
                               }
                           }
                       }
@@ -1448,6 +1557,7 @@ jobs:
                           val currentMasked = if (selected.encryptedApiKey.isNotBlank()) {
                               runCatching { crypto.maskSecret(crypto.decrypt(selected.encryptedApiKey)) }.getOrDefault("••••")
                           } else "None"
+                          Spacer(Modifier.height(6.dp))
                           Text("Selected: ${selected.name} (Current Key: $currentMasked)", color = SecondaryCyan)
                           OutlinedTextField(
                               value = keyInput,
@@ -1456,21 +1566,23 @@ jobs:
                               modifier = Modifier.fillMaxWidth()
                           )
                           OutlinedTextField(
-                              value = baseUrlInput.ifEmpty { selected.baseUrl },
+                              value = baseUrlInput,
                               onValueChange = { baseUrlInput = it },
                               label = { Text("Base URL (HTTPS)") },
                               modifier = Modifier.fillMaxWidth()
                           )
                           OutlinedTextField(
-                              value = modelInput.ifEmpty { selected.defaultModelId },
+                              value = modelInput,
                               onValueChange = { modelInput = it },
                               label = { Text("Model ID") },
                               modifier = Modifier.fillMaxWidth()
                           )
-                          Button(onClick = {
-                              onSaveProviderKey(selected, keyInput, baseUrlInput, modelInput)
-                              keyInput = ""
-                          }) {
+                          Button(
+                              onClick = {
+                                  onSaveProviderKey(selected, keyInput, baseUrlInput, modelInput)
+                                  keyInput = ""
+                              }
+                          ) {
                               Text("Encrypt & Save")
                           }
                       }
